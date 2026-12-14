@@ -1,0 +1,94 @@
+name: Publish conda packages
+
+# Builds a rattler-build recipe and publishes it to the conda channel on the
+# WFP geospatial index, https://geospatial.wfp.org/conda/.
+on:
+  workflow_call:
+    inputs:
+      recipe:
+        type: string
+        description: Path to the rattler-build recipe
+        default: conda/recipe.yaml
+      version:
+        type: string
+        description: Package version, passed to the recipe as VERSION; a leading v is stripped
+        required: true
+      bucket:
+        type: string
+        required: true
+      role:
+        type: string
+        description: ARN of the IAM role allowed to write to the channel
+        required: true
+      distribution:
+        type: string
+        description: CloudFront distribution in front of the bucket
+        required: true
+      prefix:
+        type: string
+        default: conda
+
+# One indexer per channel at a time.
+concurrency:
+  group: conda-index-${{ inputs.bucket }}-${{ inputs.prefix }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      CHANNEL: s3://${{ inputs.bucket }}/${{ inputs.prefix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: prefix-dev/setup-pixi@v0.9.6
+        with:
+          run-install: false
+
+      - name: Build
+        env:
+          RECIPE: ${{ inputs.recipe }}
+          VERSION: ${{ inputs.version }}
+        run: VERSION="${VERSION#v}" pixi exec -s rattler-build==0.81.0 rattler-build build -r "$RECIPE" --output-dir build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: conda-pkgs
+          path: build/*/*.conda
+          if-no-files-found: error
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ inputs.role }}
+          aws-region: us-east-1
+
+      - name: Upload
+        run: |
+          for dir in build/*/; do
+            ls "$dir"*.conda >/dev/null 2>&1 || continue
+            aws s3 cp "$dir" "$CHANNEL/$(basename "$dir")/" --recursive \
+              --exclude "*" --include "*.conda" --region eu-central-1
+          done
+
+      # rattler-index reads only its own S3_* variables.
+      - name: Index
+        env:
+          S3_REGION: eu-central-1
+          S3_ACCESS_KEY_ID: ${{ env.AWS_ACCESS_KEY_ID }}
+          S3_SECRET_ACCESS_KEY: ${{ env.AWS_SECRET_ACCESS_KEY }}
+          S3_SESSION_TOKEN: ${{ env.AWS_SESSION_TOKEN }}
+        run: pixi exec -s rattler-index==0.34.12 rattler-index s3 "$CHANNEL"
+
+      # The CDN caches responses; shards are content-addressed and need no refresh.
+      - name: Refresh the CDN
+        env:
+          PREFIX: ${{ inputs.prefix }}
+        run: >-
+          aws cloudfront create-invalidation
+          --distribution-id "${{ inputs.distribution }}"
+          --paths "/$PREFIX/*/repodata*"
