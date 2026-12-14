@@ -53,6 +53,10 @@ def get_signatures_from_pyx_capi():
     signature_to_pointer = {}
 
     for mangled_name, capsule in cysc.__pyx_capi__.items():
+        # Newer Cython also exports fused specialisations as `name[type,...]`
+        if "[" in mangled_name:
+            continue
+
         numba_signature = [
             CYTHON_TO_NUMBA.get(t) for t in parse_capsule_name(capsule)
         ]
