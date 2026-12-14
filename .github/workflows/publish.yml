@@ -42,7 +42,7 @@ jobs:
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.GEO_PYPI_ROLE_ARN }}
-          aws-region: us-east-1
+          aws-region: eu-central-1
 
       # --index.html: the CDN serves /pypi/simple/<package>/ from
       # <package>/index.html, while s3pypi's default key ends in "/".
@@ -51,7 +51,6 @@ jobs:
           uvx s3pypi@2.0.1 upload dist/*
           --bucket "${{ vars.GEO_PYPI_BUCKET }}"
           --prefix pypi/simple
-          --region eu-central-1
           --index.html
 
       # The CDN caches /pypi/* for up to a day.
