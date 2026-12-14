@@ -1,0 +1,70 @@
+name: Publish
+
+# Publishing a GitHub release (tag vX.Y.Z) uploads the wheel and the sdist to
+# https://geospatial.wfp.org/pypi/simple/ and the conda packages to
+# https://geospatial.wfp.org/conda/.
+on:
+  release:
+    types: [published]
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  pypi:
+    name: Publish to the geospatial PyPI index
+    runs-on: ubuntu-latest
+    # No environment here: the publish role trusts tag refs only.
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+
+      - name: Build
+        run: uv build
+
+      # The version lives in hdc/algo/_version.py, so a release tag that does
+      # not match it would publish the wrong version.
+      - name: Check that the version is the tag
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version="${TAG#v}"
+          ls dist
+          test -f "dist/hdc_algo-${version}-py3-none-any.whl"
+          test -f "dist/hdc_algo-${version}.tar.gz"
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.GEO_PYPI_ROLE_ARN }}
+          aws-region: us-east-1
+
+      # --index.html: the CDN serves /pypi/simple/<package>/ from
+      # <package>/index.html, while s3pypi's default key ends in "/".
+      - name: Upload to the index
+        run: >-
+          uvx s3pypi@2.0.1 upload dist/*
+          --bucket "${{ vars.GEO_PYPI_BUCKET }}"
+          --prefix pypi/simple
+          --region eu-central-1
+          --index.html
+
+      # The CDN caches /pypi/* for up to a day.
+      - name: Refresh the CDN
+        run: >-
+          aws cloudfront create-invalidation
+          --distribution-id "${{ vars.GEO_PYPI_DISTRIBUTION_ID }}"
+          --paths "/pypi/simple/hdc-algo/*"
+
+  conda:
+    uses: ./.github/workflows/conda-publish.yaml
+    with:
+      version: ${{ github.event.release.tag_name }}
+      bucket: ${{ vars.GEO_PYPI_BUCKET }}
+      role: ${{ vars.GEO_PYPI_ROLE_ARN }}
+      distribution: ${{ vars.GEO_PYPI_DISTRIBUTION_ID }}

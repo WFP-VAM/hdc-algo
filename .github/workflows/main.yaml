@@ -82,26 +82,8 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked --all-extras --dev
 
-      - uses: actions/cache@v4
-        id: wheels_cache
-        with:
-          path: ./wheels
-          key: wheels-${{ github.sha }}
-
-      - name: Build wheels unpatched
-        if: steps.wheels_cache.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p wheels
-          uv build --wheel --out-dir wheels
-      
-      - name: Patch version
-        run: |
-          uv run python ./scripts/patch_version.py ${GITHUB_RUN_NUMBER:-0} ./hdc/algo/_version.py
-
-      - name: Build wheels patched version
-        if: steps.wheels_cache.outputs.cache-hit != 'true'
-        run: |
-          uv build --out-dir wheels
+      - name: Build wheel
+        run: uv build --wheel --out-dir wheels
 
       - name: Upload results (artifact)
         uses: actions/upload-artifact@v4
@@ -165,9 +147,9 @@ jobs:
           name: wheels
           path: wheels
 
-      - name: Install dev wheel
+      - name: Install wheel
         run: |
-          WHEEL=$(find wheels/ -type f -name "*.dev*.whl" | head -1)
+          WHEEL=$(find wheels/ -type f -name "*.whl" | head -1)
           uv pip install --system "$WHEEL[stats]"
 
       - name: Test code from the wheel
