@@ -1,6 +1,7 @@
 """Xarray Accesor classes."""
 
 from collections.abc import Iterable
+from typing import Literal
 from warnings import warn
 
 import dask.array as da
@@ -573,6 +574,78 @@ class PixelAlgorithms(AccessorBase):
             groups,
             dtype,
         )
+
+    def _get_nodata(self, nodata: float | int | None) -> float | int:
+        if nodata is None:
+            nodata = self._obj.attrs.get("nodata")
+        if nodata is None:
+            raise ValueError("Need nodata attribute defined, or nodata argument provided.")
+        return nodata
+
+    def spi_fit(self, dim: str = "time", nodata: float | int | None = None) -> xarray.Dataset:
+        """Fit the SPI gamma parameters along `dim`, for use with `spi_apply`.
+
+        All values along `dim` are used, so select the calibration period beforehand.
+        Returns a dataset with `alpha`, `beta`, `n0` (number of zeros) and `n` (number of
+        valid values). NaN, `nodata` and negative values are skipped. Where the fit
+        fails, `alpha` and `beta` are `nodata`. `nodata` defaults to the attribute.
+        """
+        from .ops.stats import spi_fit  # noqa: PLC0415
+
+        nodata = self._get_nodata(nodata)
+        res = xarray.apply_ufunc(
+            spi_fit,
+            self._obj,
+            nodata,
+            input_core_dims=[[dim], []],
+            output_core_dims=[[], [], [], []],
+            dask="parallelized",
+            output_dtypes=["float32", "float32", "int16", "int16"],
+            keep_attrs=False,
+        )
+        params = xarray.Dataset(dict(zip(("alpha", "beta", "n0", "n"), res, strict=True)))
+        params.alpha.attrs["nodata"] = nodata
+        params.beta.attrs["nodata"] = nodata
+        return params
+
+    def spi_apply(  # noqa: PLR0915
+        self,
+        params: xarray.Dataset,
+        zeros: Literal["standard", "center"] = "standard",
+        nodata: float | int | None = None,
+    ) -> xarray.DataArray:
+        """Calculate the SPI from the parameters returned by `spi_fit`.
+
+        `zeros` sets the probability of 0: the share of zeros in the calibration period
+        ("standard", as `spi`), or the centre of their probability mass ("center",
+        Stagge et al. 2015, doi:10.1002/joc.4267).
+
+        Returns float32 without scaling or clipping, with `-inf` or `inf` where the
+        probability is 0 or 1. Missing values and failed fits give `nodata`, which
+        defaults to the attribute.
+        """
+        from .ops.stats import spi_apply  # noqa: PLC0415
+
+        if zeros not in ("standard", "center"):
+            raise ValueError(f"zeros needs to be 'standard' or 'center', not {zeros!r}")
+
+        names = ("alpha", "beta", "n0", "n")
+        if missing := [v for v in names if v not in params]:
+            raise ValueError(f"Missing SPI parameters: {', '.join(missing)}")
+
+        nodata = self._get_nodata(nodata)
+        res = xarray.apply_ufunc(
+            spi_apply,
+            self._obj,
+            *(params[v] for v in names),
+            nodata,
+            zeros == "center",
+            dask="parallelized",
+            output_dtypes=["float32"],
+            keep_attrs=False,
+        )
+        res.attrs.update(nodata=nodata, spi_zeros=zeros)
+        return res
 
     def spei(
         self,

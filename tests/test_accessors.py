@@ -1206,6 +1206,94 @@ def wb():
     return x
 
 
+@pytest.fixture
+def rain():
+    rng = np.random.default_rng(0)
+    x = np.round(rng.gamma(1.5, 20, (40, 3, 4))).astype("int16")
+    x[rng.random(x.shape) < 0.3] = 0
+    x[:, 0, 0] = -9999
+    return xr.DataArray(
+        x,
+        dims=("time", "y", "x"),
+        coords={"time": pd.date_range("1981", periods=40, freq="YS"), "y": range(3), "x": range(4)},
+        attrs={"nodata": -9999, "units": "mm"},
+    )
+
+
+def test_algo_spi_fit(rain):
+    res = rain.hdc.algo.spi_fit()
+    ref = ops.stats.spi_fit(rain.transpose(..., "time").data, -9999)
+    assert list(res) == ["alpha", "beta", "n0", "n"]
+    assert [v.dtype for v in res.values()] == ["float32", "float32", "int16", "int16"]
+    assert [v.attrs for v in res.values()] == [{"nodata": -9999}, {"nodata": -9999}, {}, {}]
+    for v, r in zip(res.values(), ref, strict=True):
+        assert v.dims == ("y", "x")
+        np.testing.assert_array_equal(v, r)
+
+    xr.testing.assert_identical(rain.rename(time="year").hdc.algo.spi_fit(dim="year"), res)
+
+
+def test_algo_spi_apply(rain):
+    params = rain.hdc.algo.spi_fit()
+    res = rain.hdc.algo.spi_apply(params)
+    assert res.dtype == "float32"
+    assert res.attrs == {"nodata": -9999, "spi_zeros": "standard"}
+    assert (res[:, 0, 0] == -9999).all()
+    ref = rain.hdc.algo.spi().transpose(*res.dims)
+    valid = rain != -9999
+    np.testing.assert_allclose(res.where(valid, 0) * 1000, ref.where(valid, 0), atol=0.51)
+
+
+def test_algo_spi_apply_step(rain):
+    params = rain.hdc.algo.spi_fit()
+    for zeros in ("standard", "center"):
+        res = rain.isel(time=-1).hdc.algo.spi_apply(params, zeros=zeros)
+        assert res.dims == ("y", "x")
+        assert res.attrs["spi_zeros"] == zeros
+        ref = rain.hdc.algo.spi_apply(params, zeros=zeros).isel(time=-1)
+        xr.testing.assert_identical(res, ref)
+
+
+def test_algo_spi_fit_apply_dask(rain):
+    x = to_da(rain).chunk({"time": -1, "y": 1})
+    params = x.hdc.algo.spi_fit()
+    res = x.chunk({"time": 10}).hdc.algo.spi_apply(params, zeros="center")
+    assert all(isinstance(v.data, da.Array) for v in params.values())
+    assert isinstance(res.data, da.Array)
+
+    ref = rain.hdc.algo.spi_fit()
+    xr.testing.assert_identical(params.compute(), ref)
+    xr.testing.assert_identical(res.compute(), rain.hdc.algo.spi_apply(ref, zeros="center"))
+
+    with pytest.raises(ValueError, match="multiple chunks"):
+        x.chunk({"time": 10}).hdc.algo.spi_fit()
+
+
+def test_algo_spi_fit_apply_masked(rain):
+    """Masked float input with NaN as nodata gives the same valid values."""
+    masked = rain.where(rain != -9999).astype("float32")
+    with pytest.raises(ValueError, match="nodata"):
+        masked.drop_attrs().hdc.algo.spi_fit()
+
+    params = masked.hdc.algo.spi_fit(nodata=np.nan)
+    ref = rain.hdc.algo.spi_fit()
+    assert np.isnan(params.alpha[0, 0])
+    xr.testing.assert_equal(params.fillna(-9999), ref)
+    xr.testing.assert_identical(rain.hdc.algo.spi_apply(params), rain.hdc.algo.spi_apply(ref))
+
+
+def test_algo_spi_apply_errors(rain):
+    params = rain.hdc.algo.spi_fit()
+    with pytest.raises(ValueError, match="zeros"):
+        rain.hdc.algo.spi_apply(params, zeros="centre")
+    with pytest.raises(ValueError, match="n0"):
+        rain.hdc.algo.spi_apply(params.drop_vars("n0"))
+    with pytest.raises(ValueError, match="nodata"):
+        rain.drop_attrs().hdc.algo.spi_apply(params)
+    with pytest.raises(ValueError):
+        rain.hdc.algo.spi_apply(params.isel(x=slice(2)))
+
+
 def test_algo_spei(wb):
     res = wb.hdc.algo.spei()
     ref = ops.stats.glostd_gu(wb.transpose(..., "time").data, -9999.0, 0, 180)
