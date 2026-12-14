@@ -157,3 +157,42 @@ jobs:
           cd tests/
           uv pip install --system pytest
           uv run --no-project pytest -s .
+
+  tests-conda-forge:
+    needs:
+      - format
+      - linting
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up conda-forge env
+        uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: test
+          condarc: |
+            channels:
+              - conda-forge
+          create-args: >-
+            python=3.12
+            numba
+            numpy>=2
+            pandas>=2
+            scipy
+            bottleneck
+            xarray
+            dask-core
+            pytest
+            pip
+
+      - name: Install hdc-algo
+        run: python -m pip install . --no-deps
+
+      - name: Run tests
+        run: |
+          python -c "import scipy, numba; print(scipy.__version__, numba.__version__)"
+          cd tests/
+          pytest -s .
