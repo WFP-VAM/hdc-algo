@@ -43,6 +43,8 @@ from hdc.algo.ops.stats import (
     mk_z_score,
     percentileofscores,
     rolling_sum,
+    spi_apply,
+    spi_fit,
 )
 
 
@@ -519,3 +521,95 @@ def test_glostd_grp_r_reference(spei_r):
         df.x.to_numpy("float64"), grps, 12, -9999.0, np.array([[0, 30]] * 12, dtype="int16")
     )
     np.testing.assert_allclose(res, np.round(df.spei.to_numpy() * 1000), rtol=0, atol=1)
+
+
+def test_spi_fit():
+    x = np.array([0, 3, 12, -9999, 0, 7, 30, -1], dtype="int16")
+    alpha, beta, n0, n = spi_fit(x, -9999)
+    assert [v.dtype for v in (alpha, beta, n0, n)] == ["float32", "float32", "int16", "int16"]
+    np.testing.assert_allclose((alpha, beta), gammafit(np.array([3.0, 12, 7, 30])), rtol=1e-6)
+    assert (n0, n) == (2, 6)
+
+
+@pytest.mark.parametrize("nodata", [-9999.0, 9999.0, np.nan])
+def test_spi_fit_missing(nodata):
+    x = np.array([0, 3, 12, 7, 30], dtype="float32")
+    gaps = np.array([0, nodata, 3, 12, np.nan, 7, 30, -5], dtype="float32")
+    np.testing.assert_array_equal(spi_fit(gaps, nodata), spi_fit(x, nodata))
+
+
+@pytest.mark.parametrize(
+    ("x", "n0", "n"),
+    [
+        ([0] * 8, 8, 8),
+        ([-9999] * 8, 0, 0),
+        ([0] * 7 + [5], 7, 8),
+        ([10] * 7, 0, 7),
+    ],
+    ids=["dry", "missing", "one wet", "identical"],
+)
+def test_spi_fit_failed(x, n0, n):
+    res = spi_fit(np.array(x, dtype="int16"), -9999)
+    assert res == (-9999, -9999, n0, n)
+    assert spi_apply(0.0, *res, -9999, False) == -9999
+    assert spi_apply(5.0, *res, -9999, True) == -9999
+
+
+def test_spi_fit_identical():
+    """Rounding makes `gammafit` return parameters for some series of identical values."""
+    for n in range(1, 41):
+        x = np.repeat(np.arange(1, 2001, dtype="int16")[:, None], n, axis=1)
+        alpha, beta, _, _ = spi_fit(x, -9999)
+        assert (alpha == -9999).all()
+        assert (beta == -9999).all()
+
+
+def test_spi_apply_standard():
+    """Standard mode on the calibration data is `spi` without scaling and rounding."""
+    rng = np.random.default_rng(0)
+    x = np.round(rng.gamma(1.5, 20, (20, 10, 40))).astype("int16")
+    x[rng.random(x.shape) < 0.3] = 0
+    x[rng.random(x.shape) < 0.05] = -9999
+    params = [v[..., None] for v in spi_fit(x, -9999)]
+    res = spi_apply(x, *params, -9999, False)
+    ref = gammastd_yxt(x, -9999)
+    assert res.dtype == "float32"
+    np.testing.assert_array_equal(res == -9999, x == -9999)
+    valid = x != -9999
+    np.testing.assert_allclose(res[valid] * 1000, ref[valid], atol=0.51)
+
+
+def test_spi_apply_center():
+    """Stagge et al. 2015, eq. 2-4."""
+    x = np.array([0, 1, 5, 20, 80], dtype="float32")
+    alpha, beta, n0, n = 1.5, 20.0, 12, 40
+    res = spi_apply(x, alpha, beta, n0, n, -9999, True)
+    p = n0 / (n + 1) + (1 - n0 / (n + 1)) * stats.gamma.cdf(x, alpha, scale=beta)
+    p[0] = (n0 + 1) / (2 * (n + 1))
+    np.testing.assert_allclose(res, stats.norm.ppf(p), rtol=1e-5)
+
+
+@pytest.mark.parametrize("nodata", [-9999.0, 9999.0, np.nan])
+def test_spi_apply_missing(nodata):
+    x = np.array([nodata, np.nan, -1], dtype="float32")
+    np.testing.assert_array_equal(spi_apply(x, 1.5, 20, 0, 40, nodata, False), [nodata] * 3)
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        (np.nan, np.nan, 0, 40),
+        (0, 0, 0, 40),
+        (9999, 9999, 0, 40),
+        (1.5, 20, 0, 0),
+        (1.5, 20, np.nan, 40),
+    ],
+)
+def test_spi_apply_bad_params(params):
+    assert spi_apply(5.0, *params, 9999, False) == 9999
+
+
+def test_spi_apply_inf():
+    assert spi_apply(0.0, 1.5, 20, 0, 40, -9999, False) == -np.inf
+    assert np.isfinite(spi_apply(0.0, 1.5, 20, 0, 40, -9999, True))
+    assert spi_apply(5000.0, 1.5, 20, 0, 40, -9999, False) == np.inf

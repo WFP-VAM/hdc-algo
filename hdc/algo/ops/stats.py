@@ -288,6 +288,83 @@ def gammastd_grp(xx, groups, num_groups, nodata, cal_indices, yy):
         yy[grp_ix] = res[:]
 
 
+@lazycompile(
+    guvectorize(
+        [
+            "(int16[:], float64, float32[:], float32[:], int16[:], int16[:])",
+            "(float32[:], float64, float32[:], float32[:], int16[:], int16[:])",
+            "(float64[:], float64, float32[:], float32[:], int16[:], int16[:])",
+        ],
+        "(n),() -> (),(),(),()",
+    )
+)
+def spi_fit(xx, nodata, alpha, beta, n0, n):
+    """Fit the SPI gamma parameters along the last axis, for use with `spi_apply`.
+
+    Returns `alpha` and `beta` fitted on the values above 0, the number of zeros `n0`
+    and the number of valid values `n`. NaN, `nodata` and negative values are skipped.
+    A failed fit sets `alpha` and `beta` to `nodata` and keeps the counts. There is no
+    minimum number of values above 0: check `n - n0`.
+    """
+    wet = np.empty(xx.size, dtype="float64")
+    n_wet = 0
+    n_zero = 0
+    for x in xx:
+        if x == nodata:
+            continue
+        if x > 0:
+            wet[n_wet] = x
+            n_wet += 1
+        elif x == 0:
+            n_zero += 1
+
+    n0[0] = n_zero
+    n[0] = n_zero + n_wet
+    alpha[0] = beta[0] = nodata
+
+    wet = wet[:n_wet]
+    # gammafit only fails on identical values if its logs cancel exactly
+    if n_wet == 0 or wet.min() == wet.max():
+        return
+
+    a, b = gammafit(wet)
+    if 0 < a < np.inf and 0 < b < np.inf:
+        alpha[0] = a
+        beta[0] = b
+
+
+@lazycompile(
+    guvectorize(
+        ["(float64, float64, float64, float64, float64, float64, boolean, float32[:])"],
+        "(),(),(),(),(),(),() -> ()",
+    )
+)
+def spi_apply(x, alpha, beta, n0, n, nodata, center, yy):
+    """Calculate the SPI of `x` from the parameters returned by `spi_fit`.
+
+    The share of zeros is `n0 / n`, which is also the probability of 0. With `center`
+    the share is `n0 / (n + 1)` and the probability of 0 is `(n0 + 1) / (2 * (n + 1))`
+    (Stagge et al. 2015, doi:10.1002/joc.4267).
+
+    The SPI is neither scaled nor clipped: it is `-inf` or `inf` where the probability
+    is 0 or 1, such as for 0 without `center` if `n0` is 0. Missing `x` (NaN, `nodata`
+    or negative) and invalid parameters give `nodata`.
+    """
+    yy[0] = nodata
+    if nodata in (x, alpha, beta):
+        return
+    # negated so that NaN fails as well
+    if not (x >= 0 and alpha > 0 and beta > 0 and n > 0 and n0 >= 0):
+        return
+
+    if x == 0 and center:
+        yy[0] = sc.ndtri((n0 + 1) / (2 * (n + 1)))
+        return
+
+    q = n0 / (n + 1) if center else n0 / n
+    yy[0] = sc.ndtri(q + (1 - q) * sc.gammainc(alpha, x / beta))
+
+
 @njit
 def lmoments_ub(x):
     """Calculate L-moments `l1`, `l2` and L-skewness `t3` from unbiased PWMs (Hosking 1986).
