@@ -35,6 +35,7 @@ tests:
   - python:
       imports:
         - hdc.algo
+        - hdc.algo.ops.stats
       python_version: ${{ python_min }}.*
 
 about:
