@@ -65,20 +65,20 @@ jobs:
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ inputs.role }}
-          aws-region: us-east-1
+          aws-region: eu-central-1
 
       - name: Upload
         run: |
           for dir in build/*/; do
             ls "$dir"*.conda >/dev/null 2>&1 || continue
             aws s3 cp "$dir" "$CHANNEL/$(basename "$dir")/" --recursive \
-              --exclude "*" --include "*.conda" --region eu-central-1
+              --exclude "*" --include "*.conda"
           done
 
       # rattler-index reads only its own S3_* variables.
       - name: Index
         env:
-          S3_REGION: eu-central-1
+          S3_REGION: ${{ env.AWS_REGION }}
           S3_ACCESS_KEY_ID: ${{ env.AWS_ACCESS_KEY_ID }}
           S3_SECRET_ACCESS_KEY: ${{ env.AWS_SECRET_ACCESS_KEY }}
           S3_SESSION_TOKEN: ${{ env.AWS_SESSION_TOKEN }}
