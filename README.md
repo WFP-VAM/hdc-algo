@@ -10,8 +10,9 @@ This repo contains (mostly numba accelerated) algorithmic code and selected addi
 # mamba/conda (pixi: add the channel to [workspace] channels)
 mamba install -c conda-forge -c https://geospatial.wfp.org/conda hdc-algo
 
-# pip
-pip install --extra-index-url=https://data.earthobservation.vam.wfp.org/pypi/ hdc-algo
+# pip / uv
+pip install --extra-index-url=https://geospatial.wfp.org/pypi/simple/ hdc-algo
+uv add hdc-algo --index https://geospatial.wfp.org/pypi/simple/
 ```
 
 ## Development
