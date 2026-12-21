@@ -425,6 +425,38 @@ def glo_cdf(x, xi, alpha, k):
 
 
 @njit
+def glo_fit_nd(x, nodata):
+    """Apply `glo_fit` to the valid values of `x`, skipping NaN and `nodata`.
+
+    Returns `(xi, alpha, k, n)` with the number of valid values `n`. `alpha` is `0` if
+    the fit is degenerate or `n` is below 4.
+    """
+    valid = np.empty(x.size, dtype="float64")
+    n = 0
+    for v in x:
+        if v != nodata and not np.isnan(v):
+            valid[n] = v
+            n += 1
+
+    if n < 4:  # noqa: PLR2004
+        return 0.0, 0.0, 0.0, n
+
+    xi, alpha, k = glo_fit(valid[:n])
+    return xi, alpha, k, n
+
+
+@njit
+def glo_z(x, xi, alpha, k, nodata):
+    """Calculate the standard normal quantile of the generalized logistic CDF of `x`.
+
+    Missing `x` (NaN or `nodata`) gives `nodata`, values outside the support `-inf` or `inf`.
+    """
+    if x == nodata or np.isnan(x):
+        return nodata
+    return sc.ndtri(glo_cdf(x, xi, alpha, k))
+
+
+@njit
 def glostd(x, nodata, cal_start, cal_stop):
     """Calculate a standardized index from a fitted generalized logistic distribution.
 
@@ -433,31 +465,17 @@ def glostd(x, nodata, cal_start, cal_stop):
     and all values of series with a degenerate fit or fewer than 4 valid
     calibration values are set to `nodata`.
     """
-    t = x.size
-    y = np.full(t, nodata, dtype="float64")
+    y = np.full(x.size, nodata, dtype="float64")
 
-    cal = x[cal_start:cal_stop]
-    valid = np.empty(cal.size, dtype="float64")
-    n = 0
-    for v in cal:
-        if v != nodata and not np.isnan(v):
-            valid[n] = v
-            n += 1
-
-    if n < 4:  # noqa: PLR2004
-        return y
-
-    xi, alpha, k = glo_fit(valid[:n])
+    xi, alpha, k, _ = glo_fit_nd(x[cal_start:cal_stop], nodata)
     if alpha == 0:
         return y
 
-    for ix in range(t):
-        v = x[ix]
-        if v == nodata or np.isnan(v):
-            continue
-        f = glo_cdf(float(v), xi, alpha, k)
-        if 0 < f < 1:
-            y[ix] = sc.ndtri(f)
+    for ix in range(x.size):
+        z = glo_z(float(x[ix]), xi, alpha, k, float(nodata))
+        # np.isfinite would raise a RuntimeWarning for inf
+        if abs(z) < np.inf:
+            y[ix] = z
 
     return y
 
@@ -501,6 +519,50 @@ def glostd_grp(xx, groups, num_groups, nodata, cal_indices, yy):
         res = glostd(xx[grp_ix], nodata, cal_indices[grp, 0], cal_indices[grp, 1])
         for jj in range(grp_ix.size):
             yy[grp_ix[jj]] = nodata if res[jj] == nodata else round(res[jj] * 1000)
+
+
+@lazycompile(
+    guvectorize(
+        [
+            "(int16[:], float64, float32[:], float32[:], float32[:], int16[:])",
+            "(float32[:], float64, float32[:], float32[:], float32[:], int16[:])",
+            "(float64[:], float64, float32[:], float32[:], float32[:], int16[:])",
+        ],
+        "(n),() -> (),(),(),()",
+    )
+)
+def spei_fit(xx, nodata, xi, alpha, kappa, n):
+    """Fit the SPEI parameters along the last axis, for use with `spei_apply`.
+
+    Returns the generalized logistic parameters `xi`, `alpha` and `kappa` and the number
+    of valid values `n`. NaN and `nodata` are skipped, negative values are valid. A failed
+    fit (degenerate, or `n` below 4) sets the parameters to `nodata` and keeps `n`.
+    """
+    xi[0] = alpha[0] = kappa[0] = nodata
+    loc, scale, shape, n[0] = glo_fit_nd(xx, nodata)
+    # inf in the input gives a NaN scale
+    if 0 < scale < np.inf:
+        xi[0] = loc
+        alpha[0] = scale
+        kappa[0] = shape
+
+
+@lazycompile(
+    guvectorize(
+        ["(float64, float64, float64, float64, float64, float32[:])"],
+        "(),(),(),(),() -> ()",
+    )
+)
+def spei_apply(x, xi, alpha, kappa, nodata, yy):
+    """Calculate the SPEI of `x` from the parameters returned by `spei_fit`.
+
+    The SPEI is neither scaled nor clipped: it is `-inf` or `inf` where the CDF is 0 or 1.
+    Missing `x` (NaN or `nodata`) and invalid parameters give `nodata`.
+    """
+    yy[0] = nodata
+    # kappa is within [-1, 1], so this also catches a nodata that differs from the fit's
+    if alpha != nodata and alpha > 0 and abs(kappa) <= 1 and not np.isnan(xi):
+        yy[0] = glo_z(x, xi, alpha, kappa, nodata)
 
 
 @njit

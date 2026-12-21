@@ -1341,3 +1341,71 @@ def test_algo_spei_nodata(wb):
 def test_algo_spei_exception(wb):
     with pytest.raises(MissingTimeError):
         wb.isel(time=0).hdc.algo.spei()
+
+
+def test_algo_spei_fit(wb):
+    wb[:, 0, 0] = -9999
+    res = wb.hdc.algo.spei_fit()
+    ref = ops.stats.spei_fit(wb.transpose(..., "time").data, -9999)
+    assert list(res) == ["xi", "alpha", "kappa", "n"]
+    assert [v.dtype for v in res.values()] == ["float32", "float32", "float32", "int16"]
+    assert [v.attrs for v in res.values()] == [{"nodata": -9999}] * 3 + [{}]
+    for v, r in zip(res.values(), ref, strict=True):
+        assert v.dims == ("y", "x")
+        np.testing.assert_array_equal(v, r)
+    assert [v.item() for v in res.isel(y=0, x=0).values()] == [-9999, -9999, -9999, 0]
+
+    xr.testing.assert_identical(wb.rename(time="year").hdc.algo.spei_fit(dim="year"), res)
+
+
+def test_algo_spei_fit_apply_calibration(wb):
+    """Matches `spei` on the same calibration period, up to its rounding to 1/1000."""
+    wb[[5, 60], 0, 0] = -9999
+    wb[-1, 1, 1] = -1000
+    begin, end = "2000-03-01", "2003-01-01"
+    params = wb.sel(time=slice(begin, end)).hdc.algo.spei_fit()
+    res = wb.hdc.algo.spei_apply(params)
+    assert res.dtype == "float32"
+    assert res.attrs == {"nodata": -9999}
+    assert res[-1, 1, 1] == -np.inf
+
+    ref = wb.hdc.algo.spei(calibration_begin=begin, calibration_end=end).transpose(*res.dims)
+    valid = ref != -9999
+    np.testing.assert_array_equal(valid, np.isfinite(res) & (res != -9999))
+    np.testing.assert_allclose(res.where(valid, 0) * 1000, ref.where(valid, 0), rtol=0, atol=0.51)
+
+
+def test_algo_spei_apply_step(wb):
+    params = wb.hdc.algo.spei_fit()
+    res = wb.isel(time=-1).hdc.algo.spei_apply(params)
+    assert res.dims == ("y", "x")
+    xr.testing.assert_identical(res, wb.hdc.algo.spei_apply(params).isel(time=-1))
+
+
+@pytest.mark.parametrize("nodata", [-9999, np.nan])
+def test_algo_spei_fit_apply_dask(wb, nodata):
+    wb[:, 0, 0] = nodata
+    wb[3, 1, 1] = nodata
+    x = to_da(wb).chunk({"time": -1, "y": 1})
+    params = x.hdc.algo.spei_fit(nodata=nodata)
+    res = x.chunk({"time": 10}).hdc.algo.spei_apply(params, nodata=nodata)
+    assert all(isinstance(v.data, da.Array) for v in params.values())
+    assert isinstance(res.data, da.Array)
+    assert res.dtype == "float32"
+
+    ref = wb.hdc.algo.spei_fit(nodata=nodata)
+    xr.testing.assert_identical(params.compute(), ref)
+    xr.testing.assert_identical(res.compute(), wb.hdc.algo.spei_apply(ref, nodata=nodata))
+
+    with pytest.raises(ValueError, match="multiple chunks"):
+        x.chunk({"time": 10}).hdc.algo.spei_fit()
+
+
+def test_algo_spei_fit_apply_errors(wb):
+    params = wb.hdc.algo.spei_fit()
+    with pytest.raises(ValueError, match="kappa"):
+        wb.hdc.algo.spei_apply(params.drop_vars("kappa"))
+    with pytest.raises(ValueError, match="nodata"):
+        wb.drop_attrs().hdc.algo.spei_apply(params)
+    with pytest.raises(ValueError, match="nodata"):
+        wb.drop_attrs().hdc.algo.spei_fit()
