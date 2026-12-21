@@ -536,10 +536,20 @@ def spei_fit(xx, nodata, xi, alpha, kappa, n):
 
     Returns the generalized logistic parameters `xi`, `alpha` and `kappa` and the number
     of valid values `n`. NaN and `nodata` are skipped, negative values are valid. A failed
-    fit (degenerate, or `n` below 4) sets the parameters to `nodata` and keeps `n`.
+    fit (identical values, degenerate, or `n` below 4) sets the parameters to `nodata` and keeps `n`.
     """
     xi[0] = alpha[0] = kappa[0] = nodata
     loc, scale, shape, n[0] = glo_fit_nd(xx, nodata)
+
+    lo, hi = np.inf, -np.inf
+    for x in xx:
+        if x != nodata and not np.isnan(x):
+            lo = min(lo, x)
+            hi = max(hi, x)
+    # glo_fit only fails on identical values if its L-moments cancel exactly
+    if lo == hi:
+        return
+
     # inf in the input gives a NaN scale
     if 0 < scale < np.inf:
         xi[0] = loc

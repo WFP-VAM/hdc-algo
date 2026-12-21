@@ -577,6 +577,20 @@ def test_spei_fit_failed(x, n, nodata):
     assert spei_apply(-5.0, *params, -1.0) == -1
 
 
+def test_spei_fit_identical():
+    """Rounding makes `glo_fit` return parameters for some series of identical values."""
+    c = np.random.default_rng(3).normal(0, 50, 5000).astype("float32")
+    slipped = 0
+    for n in (20, 30, 35, 40):
+        x = np.repeat(c[:, None], n, axis=1)
+        slipped += sum(glo_fit(v)[1] > 0 for v in x.astype("float64"))
+        gaps = np.append(x, np.full((c.size, 2), [-9999, np.nan], dtype="float32"), axis=1)
+        *params, n_valid = spei_fit(gaps, -9999)
+        assert (np.array(params) == -9999).all()
+        assert (n_valid == n).all()
+    assert slipped > 0
+
+
 def test_spei_fit_min_length():
     *params, n = spei_fit(np.array([-3.0, 1, 8, 20]), -9999)
     assert n == 4
