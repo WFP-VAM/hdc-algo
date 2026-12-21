@@ -682,8 +682,8 @@ class PixelAlgorithms(AccessorBase):
         All values along `dim` are used, so select the calibration period beforehand.
         Returns a dataset with the generalized logistic parameters `xi`, `alpha` and
         `kappa`, and `n` (number of valid values). NaN and `nodata` are skipped, negative
-        values are valid. Where the fit fails, which includes `n` below 4, the parameters
-        are `nodata`. `nodata` defaults to the attribute.
+        values are valid. Where the fit fails, which includes `n` below 4 and identical
+        values, the parameters are `nodata`. `nodata` defaults to the attribute.
         """
         from .ops.stats import spei_fit  # noqa: PLC0415
 
