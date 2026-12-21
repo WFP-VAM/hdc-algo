@@ -676,6 +676,59 @@ class PixelAlgorithms(AccessorBase):
             dtype,
         )
 
+    def spei_fit(self, dim: str = "time", nodata: float | int | None = None) -> xarray.Dataset:
+        """Fit the SPEI log-logistic parameters along `dim`, for use with `spei_apply`.
+
+        All values along `dim` are used, so select the calibration period beforehand.
+        Returns a dataset with the generalized logistic parameters `xi`, `alpha` and
+        `kappa`, and `n` (number of valid values). NaN and `nodata` are skipped, negative
+        values are valid. Where the fit fails, which includes `n` below 4, the parameters
+        are `nodata`. `nodata` defaults to the attribute.
+        """
+        from .ops.stats import spei_fit  # noqa: PLC0415
+
+        nodata = self._get_nodata(nodata)
+        res = xarray.apply_ufunc(
+            spei_fit,
+            self._obj,
+            nodata,
+            input_core_dims=[[dim], []],
+            output_core_dims=[[], [], [], []],
+            dask="parallelized",
+            output_dtypes=["float32", "float32", "float32", "int16"],
+            keep_attrs=False,
+        )
+        params = xarray.Dataset(dict(zip(("xi", "alpha", "kappa", "n"), res, strict=True)))
+        for v in ("xi", "alpha", "kappa"):
+            params[v].attrs["nodata"] = nodata
+        return params
+
+    def spei_apply(self, params: xarray.Dataset, nodata: float | int | None = None) -> xarray.DataArray:
+        """Calculate the SPEI from the parameters returned by `spei_fit`.
+
+        Returns float32 without scaling or clipping, with `-inf` or `inf` where the
+        probability is 0 or 1 (`spei` gives `nodata` there). Missing values and failed
+        fits give `nodata`, which defaults to the attribute.
+        """
+        from .ops.stats import spei_apply  # noqa: PLC0415
+
+        names = ("xi", "alpha", "kappa")
+        if missing := [v for v in names if v not in params]:
+            raise ValueError(f"Missing SPEI parameters: {', '.join(missing)}")
+
+        nodata = self._get_nodata(nodata)
+        res = xarray.apply_ufunc(
+            spei_apply,
+            self._obj,
+            *(params[v] for v in names),
+            nodata,
+            dask="parallelized",
+            output_dtypes=["float32"],
+            keep_attrs=False,
+        )
+        res.attrs["nodata"] = nodata
+        return res
+
     def _standardized(  # noqa: PLR0912,PLR0915
         self,
         index: str,

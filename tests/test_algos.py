@@ -43,6 +43,8 @@ from hdc.algo.ops.stats import (
     mk_z_score,
     percentileofscores,
     rolling_sum,
+    spei_apply,
+    spei_fit,
     spi_apply,
     spi_fit,
 )
@@ -494,16 +496,16 @@ def spei_r(data_dir):
     return pd.read_csv(data_dir / "spei-r.csv")
 
 
-@pytest.mark.parametrize(
-    "case, cal",
-    [
-        ("plain", (0, 200)),
-        ("calib", (50, 150)),
-        ("leftskew", (0, 200)),
-        ("gaps", (0, 200)),
-        ("support", (0, 200)),
-    ],
-)
+R_CASES = [
+    ("plain", (0, 200)),
+    ("calib", (50, 150)),
+    ("leftskew", (0, 200)),
+    ("gaps", (0, 200)),
+    ("support", (0, 200)),
+]
+
+
+@pytest.mark.parametrize("case, cal", R_CASES)
 def test_glostd_r_reference(spei_r, case, cal):
     df = spei_r[spei_r.case == case]
     x = df.x.fillna(-9999).to_numpy("float64")
@@ -521,6 +523,100 @@ def test_glostd_grp_r_reference(spei_r):
         df.x.to_numpy("float64"), grps, 12, -9999.0, np.array([[0, 30]] * 12, dtype="int16")
     )
     np.testing.assert_allclose(res, np.round(df.spei.to_numpy() * 1000), rtol=0, atol=1)
+
+
+@pytest.mark.parametrize("case, cal", R_CASES)
+def test_spei_fit_apply_r_reference(spei_r, case, cal):
+    df = spei_r[spei_r.case == case]
+    x = df.x.to_numpy("float64")
+    ref = df.spei.to_numpy()
+    xi, alpha, kappa, _ = spei_fit(x[slice(*cal)], np.nan)
+    # covers the gaps (NaN) and the -Inf outside the support; float32 limits the precision
+    np.testing.assert_allclose(spei_apply(x, xi, alpha, kappa, np.nan), ref, rtol=0, atol=1e-6)
+
+
+def test_spei_fit_apply_grouped_r_reference(spei_r):
+    df = spei_r[spei_r.case == "grouped"]
+    x = df.x.to_numpy("float64").reshape(30, 12)
+    xi, alpha, kappa, _ = spei_fit(x.T, -9999)
+    res = spei_apply(x, xi, alpha, kappa, -9999)
+    np.testing.assert_allclose(res, df.spei.to_numpy().reshape(30, 12), rtol=0, atol=1e-6)
+
+
+@pytest.mark.parametrize("dtype", ["int16", "float32", "float64"])
+def test_spei_fit(ts_fisk, dtype):
+    x = (ts_fisk - 200).astype(dtype)
+    assert (x < 0).any()
+    res = spei_fit(x, -9999)
+    assert [v.dtype for v in res] == ["float32", "float32", "float32", "int16"]
+    np.testing.assert_allclose(res[:3], glo_fit(x.astype("float64")), rtol=1e-6)
+    assert res[3] == x.size
+
+
+@pytest.mark.parametrize("nodata", [-9999.0, 9999.0, np.nan])
+def test_spei_fit_missing(nodata):
+    x = np.array([-40, 3, 12, 0, -7, 30], dtype="float32")
+    gaps = np.array([-40, nodata, 3, 12, np.nan, 0, -7, 30], dtype="float32")
+    np.testing.assert_array_equal(spei_fit(gaps, nodata), spei_fit(x, nodata))
+    assert spei_fit(gaps, nodata)[3] == 6
+
+
+@pytest.mark.parametrize("nodata", [-9999.0, 9999.0, np.nan])
+@pytest.mark.parametrize(
+    ("x", "n"),
+    [([], 0), ([-3, 1, 8], 3), ([-5] * 8, 8), ([-3, 1, 8, 20, np.inf], 5)],
+    ids=["missing", "too short", "identical", "inf"],
+)
+def test_spei_fit_failed(x, n, nodata):
+    x = np.array([*x, nodata, nodata], dtype="float32")
+    *params, n_valid = spei_fit(x, nodata)
+    np.testing.assert_array_equal(params, [nodata] * 3)
+    assert n_valid == n
+    np.testing.assert_array_equal(spei_apply(-5.0, *params, nodata), nodata)
+    # a different nodata for apply doesn't turn a failed fit into a valid one
+    assert spei_apply(-5.0, *params, -1.0) == -1
+
+
+def test_spei_fit_min_length():
+    *params, n = spei_fit(np.array([-3.0, 1, 8, 20]), -9999)
+    assert n == 4
+    assert params[1] > 0
+
+
+@pytest.mark.parametrize("nodata", [-9999.0, 9999.0, np.nan])
+def test_spei_apply_missing(nodata):
+    x = np.array([nodata, np.nan], dtype="float32")
+    np.testing.assert_array_equal(spei_apply(x, 10, 15, -0.25, nodata), [nodata] * 2)
+
+
+@pytest.mark.parametrize(
+    "params", [(np.nan, 15, -0.25), (10, np.nan, -0.25), (10, 15, np.nan), (10, 0, -0.25), (10, -1, 0)]
+)
+def test_spei_apply_bad_params(params):
+    assert spei_apply(5.0, *params, -9999) == -9999
+
+
+def test_spei_apply_out_of_support():
+    """The support is bounded below for negative and above for positive `kappa`."""
+    assert spei_apply(-1000.0, 10, 15, -0.25, -9999) == -np.inf
+    assert spei_apply(1000.0, 10, 15, 0.25, -9999) == np.inf
+    assert np.isfinite(spei_apply(1000.0, 10, 15, -0.25, -9999))
+    assert np.isfinite(spei_apply(-1000.0, 10, 15, 0.25, -9999))
+
+
+def test_spei_nan_nodata_keeps_9999(ts_fisk):
+    """With NaN as nodata, -9999 is a value like any other."""
+    x = np.round(ts_fisk) - 9999
+    x[0] = -9999
+    *params, n = spei_fit(x, np.nan)
+    assert n == x.size
+    np.testing.assert_allclose(params, glo_fit(x), rtol=1e-6)
+    res = spei_apply(x, *params, np.nan)
+    assert np.isfinite(res).all()
+    # fitted on x + 9999, where -9999 becomes 0
+    ref = spei_apply(x + 9999, *spei_fit(x + 9999, np.nan)[:3], np.nan)
+    np.testing.assert_allclose(res, ref, rtol=0, atol=1e-3)
+    assert spei_fit(x, -9999)[3] == (x != -9999).sum()
 
 
 def test_spi_fit():
