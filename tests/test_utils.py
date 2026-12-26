@@ -70,3 +70,32 @@ def test_get_calibration_indices():
         get_calibration_indices(tix, ("2010-01-15", "2010-12-15"), groups=tix.month.values - 1),
         res,
     )
+
+
+@pytest.mark.parametrize(
+    "groups, num_groups",
+    [
+        ([0, 1, 0, 1], 2),
+        (iter([0, 1, 0, 1]), None),
+        (["dry", "wet", "dry", "wet"], None),
+        (["dry", "wet", "dry", "wet"], 2),
+        ([1, 2, 1, 2], 2),
+        (pd.Index([1, 2, 1, 2]), 2),
+    ],
+)
+def test_calibration_group_iterables(groups, num_groups):
+    tix = pd.date_range("2020-01-01", periods=4)
+    result = get_calibration_indices(tix, (tix[1], tix[2]), groups, num_groups)
+    np.testing.assert_array_equal(result, [[1, 2], [0, 1]])
+
+
+def test_calibration_missing_group():
+    tix = pd.date_range("2020-01-01", periods=4)
+    result = get_calibration_indices(tix, (tix[1], tix[2]), np.ones(4, dtype=int), 2)
+    np.testing.assert_array_equal(result, [[0, 0], [1, 3]])
+
+
+def test_calibration_too_many_groups():
+    tix = pd.date_range("2020-01-01", periods=4)
+    with pytest.raises(ValueError, match="num_groups"):
+        get_calibration_indices(tix, (tix[1], tix[2]), [0, 1, 2, 0], 2)

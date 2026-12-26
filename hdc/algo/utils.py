@@ -28,6 +28,25 @@ def to_linspace(x) -> tuple[NDArray[(np.int16,)], list[int]]:
     return new_pix, list(keys)
 
 
+def _calibration_groups(
+    groups: Iterable[int | float | str], num_groups: int | None
+) -> tuple[np.ndarray, int]:
+    """Keep explicit group indices or encode distinct labels in sorted order."""
+    labels = np.asarray(groups)
+    if labels.ndim == 0:
+        labels = np.asarray(list(groups))
+    if (
+        num_groups is not None
+        and labels.dtype.kind in "iuf"
+        and np.isin(labels, np.arange(num_groups)).all()
+    ):
+        return labels, num_groups
+    keys, indices = np.unique(labels, return_inverse=True)
+    if num_groups is not None and len(keys) != num_groups:
+        raise ValueError("num_groups must match the number of distinct group labels")
+    return indices, len(keys)
+
+
 def get_calibration_indices(
     time: pd.DatetimeIndex,
     calibration_range: tuple[DateType, DateType],
@@ -49,7 +68,9 @@ def get_calibration_indices(
         start: The start time of the calibration range.
         stop: The stop time of the calibration range.
         groups: Optional groups to consider for calibration.
-        num_groups: Optional number of groups to consider for calibration.
+        num_groups: Number of output rows. With an explicit count, zero-based
+            indices retain their positions even if some groups are absent.
+            Other labels map to rows in sorted order.
     """
     begin, end = calibration_range
 
@@ -57,13 +78,12 @@ def get_calibration_indices(
         return x.searchsorted(np.datetime64(v), side)  # type: ignore
 
     if groups is not None:
-        if num_groups is None:
-            num_groups = len(np.unique(np.array(groups)))
+        labels, num_groups = _calibration_groups(groups, num_groups)
         return np.array(
             [
                 [
-                    _get_ix(time[groups == ix].values, begin, "left"),  # type: ignore[attr-defined]
-                    _get_ix(time[groups == ix].values, end, "right"),  # type: ignore[attr-defined]
+                    _get_ix(time[labels == ix].values, begin, "left"),  # type: ignore[attr-defined]
+                    _get_ix(time[labels == ix].values, end, "right"),  # type: ignore[attr-defined]
                 ]
                 for ix in range(num_groups)
             ],
