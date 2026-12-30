@@ -1158,6 +1158,30 @@ def test_theta_missing_dimension(darr):
         darr.hdc.anom.theta(dim_name="foo")
 
 
+def test_theta_ranks_along_core_dim_not_spatial_axis():
+    """Test theta computes ranks along dim_name even when dim_name is axis 0."""
+    # Each pixel is constant over time, while varying across y/x:
+    # ranking along time must yield identical percentiles across all time steps per pixel.
+    data = np.broadcast_to(np.array([[10.0, 20.0], [30.0, 40.0]]), (5, 2, 2)).copy()
+    arr = xr.DataArray(
+        data,
+        dims=("time", "y", "x"),
+        coords={"time": pd.date_range("2000-01-01", periods=5, freq="10D")},
+        attrs={"nodata": -9999},
+    )
+    result = arr.hdc.anom.theta(dim_name="time").transpose("time", "y", "x")
+    # Constant series over time has rank 3/5 -> midpoint percentile 0.5 -> logit(0.5) == 0.0
+    np.testing.assert_allclose(result.values, 0.0, atol=1e-5)
+
+
+def test_iteragg_missing_begin_or_end_raises_value_error(darr):
+    """Test iteragg raises ValueError when begin/end is missing from index."""
+    with pytest.raises(ValueError, match="begin"):
+        list(darr.hdc.iteragg.mean(n=2, dim="time", begin=pd.Timestamp("1999-01-01")))
+    with pytest.raises(ValueError, match="end"):
+        list(darr.hdc.iteragg.mean(n=2, dim="time", end=pd.Timestamp("2099-01-01")))
+
+
 def test_logit(darr):
     """Test logit transformation."""
     # Use values strictly between 0 and 1 for logit (avoid 0 and 1 which give inf)

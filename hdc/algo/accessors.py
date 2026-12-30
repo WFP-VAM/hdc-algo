@@ -211,18 +211,17 @@ class IterativeAggregation(AccessorBase):
         assert n != 0, "n must be non-zero"
 
         if begin is not None:
-            try:
-                (begin_ix,) = _index.get_indexer([begin], method=method) + 1
-            except KeyError:
-                raise ValueError(f"Value {begin} for 'begin' not found in index for dim {dim}") from None
+            (begin_pos,) = _index.get_indexer([begin], method=method)
+            if begin_pos == -1:
+                raise ValueError(f"Value {begin} for 'begin' not found in index for dim {dim}")
+            begin_ix = begin_pos + 1
         else:
             begin_ix = self._obj.sizes[dim]
 
         if end is not None:
-            try:
-                (end_ix,) = _index.get_indexer([end], method=method)
-            except KeyError:
-                raise ValueError(f"Value {end} for 'end' not found in index for dim {dim}") from None
+            (end_ix,) = _index.get_indexer([end], method=method)
+            if end_ix == -1:
+                raise ValueError(f"Value {end} for 'end' not found in index for dim {dim}")
         else:
             end_ix = 0
 
@@ -290,8 +289,7 @@ class Anomalies(AccessorBase):
             result = apply_logit(out, out)
             return result.astype("float32")
 
-        axis = next((x for x, y in enumerate(self._obj.dims) if y == dim_name), None)
-        if axis is None:
+        if dim_name not in self._obj.dims:
             raise ValueError(f"Dimension {dim_name} not found in {self._obj.dims}")
 
         if nodata is None:
@@ -307,7 +305,7 @@ class Anomalies(AccessorBase):
         return xarray.apply_ufunc(
             _theta,
             _xx,
-            kwargs={"axis": axis},
+            kwargs={"axis": -1},
             input_core_dims=[[dim_name]],
             output_core_dims=[[dim_name]],
             output_dtypes=["float32"],
